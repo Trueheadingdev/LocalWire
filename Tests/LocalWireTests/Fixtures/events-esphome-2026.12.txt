@@ -1,0 +1,57 @@
+retry: 5000
+id: 1234000
+event: ping
+data: {"comment":"Example opener","lang":"en","log":true,"ota":true,"title":"Garage Door Opener","uptime":1234}
+
+event: state
+data: {"assumed_state":false,"current_operation":"IDLE","domain":"cover","entity_category":0,"icon":"","id":"cover/Garage Door","name":"Garage Door","position":0,"state":"CLOSED","value":0}
+
+event: state
+data: {"color_mode":"onoff","domain":"light","effects":["None"],"entity_category":0,"icon":"","id":"light/Garage Light","name":"Garage Light","state":"OFF"}
+
+event: state
+data: {"domain":"binary_sensor","entity_category":0,"icon":"","id":"binary_sensor/Obstruction","name":"Obstruction","state":"OFF","value":false}
+
+event: state
+data: {"domain":"select","entity_category":1,"icon":"","id":"select/Security+ protocol","name":"Security+ protocol","option":["auto","security+1.0","security+2.0"],"state":"auto","value":"auto"}
+
+: keepalive comment
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.0,"state":"CLOSED","value":0.0}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.12,"state":"OPEN","value":0.12}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.31,"state":"OPEN","value":0.31}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.55,"state":"OPEN","value":0.55}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.78,"state":"OPEN","value":0.78}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.96,"state":"OPEN","value":0.96}
+
+event: state
+data: {"current_operation":"IDLE","id":"cover/Garage Door","position":1,"state":"OPEN","value":1}
+
+retry: 5000
+id: 1244000
+event: ping
+data: {"uptime":1244}
+
+event: state
+data: {"current_operation":"CLOSING","id":"cover/Garage Door","position":0.8,"state":"OPEN","value":0.8}
+
+event: state
+data: {"id":"binary_sensor/Obstruction","state":"ON","value":true}
+
+event: state
+data: {"current_operation":"OPENING","id":"cover/Garage Door","position":0.85,"state":"OPEN","value":0.85}
+
+event: state
+data: {"current_operation":"IDLE","id":"cover/Garage Door","position":1,"state":"OPEN","value":1}
+

@@ -1,0 +1,15 @@
+event: state
+data: {"current_operation":"IDLE","id":"cover-garage_door","name_id":"cover/Garage Door","position":1,"state":"OPEN","value":1}
+
+event: state
+data: {"id":"binary-sensor-obstruction","name_id":"binary_sensor/Obstruction","state":"OFF","value":false}
+
+event: state
+data: {"id":"button-pre-close_warning","name_id":"button/Pre-close Warning"}
+
+event: state
+data: {"id":"sensor-wifi_signal__","name_id":"sensor/WiFi Signal %","state":"84 %","value":84.0}
+
+event: state
+data: {"current_operation":"CLOSING","id":"cover-garage_door","name_id":"cover/Garage Door","position":0.5,"state":"OPEN","value":0.5}
+
