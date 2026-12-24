@@ -11,6 +11,8 @@ A small Swift package that talks to ESPHome devices over their local web API
 > **Status: early (0.1). Not tried on a real device yet.** Tested only with hand-built fixtures
 > and a simulated device. Reports from real devices are very welcome.
 
+> **Safety: don't control doors, gates or locks with 0.1.0.** On devices with sub-devices, a command could reach the wrong door, and the state shown could be out of date. It also sends your password in readable form, even to devices set up for digest sign-in. Fixes are coming in 0.2.0.
+
 ## What it does
 
 - **REST**: `GET /<domain>/<Name>` and `POST /<domain>/<Name>/<action>` with helpers for
