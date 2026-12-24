@@ -5,7 +5,8 @@ import Foundation
 
 /// One entity's state, as returned by `GET /<domain>/<name>` or a `state` event on `/events`.
 public struct EntityState: Sendable, Hashable {
-    /// Best identifier available: `name_id` if present, then `domain`+`name`, then `id`.
+    /// Best identifier available: `domain`+`name` with the sub-device, then `name_id`, then `id`.
+    /// (The separate parts come first because a "/" in a name would split the others wrongly.)
     public let id: EntityID
     /// Human-readable state, e.g. `"OPEN"`, `"ON"`, `"-62.0 dBm"`.
     public let state: String?
@@ -24,20 +25,28 @@ public struct EntityState: Sendable, Hashable {
 
     /// Decodes an ESPHome entity JSON object. Returns `nil` if there's no usable identifier.
     public init?(json: [String: JSONValue]) {
-        let resolved: EntityID?
-        if case .string(let nameID)? = json["name_id"], let id = EntityID(nameID) {
-            resolved = id
-        } else if case .string(let domain)? = json["domain"], case .string(let name)? = json["name"] {
-            // `?detail=all` and the first event burst carry the parts separately; this also
-            // disambiguates names that contain "/" and sub-device IDs.
-            resolved = EntityID(domain: domain, name: name, device: json["device"]?.stringValue)
-        } else if case .string(let raw)? = json["id"] {
-            resolved = EntityID(raw)
-        } else {
-            resolved = nil
-        }
+        let resolved = EntityState.identify(json)
         guard let resolved else { return nil }
         self.init(id: resolved, state: json["state"]?.stringValue, value: json["value"], fields: json)
+    }
+
+    private static func identify(_ json: [String: JSONValue]) -> EntityID? {
+        let rawIDs = [json["name_id"], json["id"]].compactMap { $0?.stringValue }
+        guard let domain = json["domain"]?.stringValue, let name = json["name"]?.stringValue,
+              !domain.isEmpty, !name.isEmpty else {
+            return rawIDs.lazy.compactMap { EntityID($0) }.first
+        }
+        if let device = json["device"]?.stringValue, !device.isEmpty {
+            return EntityID(domain: domain, name: name, device: device)
+        }
+        // No `device` field: the ID may still name one, and losing it would mix up two doors.
+        if let raw = rawIDs.first(where: { $0.hasPrefix(domain + "/") }) {
+            let rest = raw.dropFirst(domain.count + 1)
+            if rest != name, rest.hasSuffix("/" + name), rest.count > name.count + 1 {
+                return EntityID(domain: domain, name: name, device: String(rest.dropLast(name.count + 1)))
+            }
+        }
+        return EntityID(domain: domain, name: name)
     }
 
     /// Decodes one entity from a REST response body.
@@ -59,12 +68,22 @@ public struct EntityState: Sendable, Hashable {
     /// The numeric `value`, for sensors, numbers and covers.
     public var number: Double? { value?.doubleValue }
 
-    /// Merges a newer partial update onto this state (later fields win).
+    /// Fields that describe one moment together. Keeping an old one next to a new one could show
+    /// a door as closed that has just opened.
+    private static let readingFields = ["state", "value", "position", "current_operation"]
+
+    /// Merges a newer partial update onto this state (later fields win). A new reading replaces
+    /// the old one whole: what it leaves out is unknown, not unchanged.
     public func merging(_ newer: EntityState) -> EntityState {
-        let merged = fields.merging(newer.fields) { _, new in new }
+        var kept = fields
+        let isReading = newer.state != nil || newer.value != nil
+            || EntityState.readingFields.contains { newer.fields[$0] != nil }
+        if isReading { EntityState.readingFields.forEach { kept[$0] = nil } }
+        let merged = kept.merging(newer.fields) { _, new in new }
         // Keep the richer ID (one that knows the display name).
         let id = newer.id.name != nil ? newer.id : self.id
-        return EntityState(id: id, state: newer.state ?? state, value: newer.value ?? value, fields: merged)
+        return EntityState(id: id, state: isReading ? newer.state : state,
+                           value: isReading ? newer.value : value, fields: merged)
     }
 }
 
@@ -80,11 +99,15 @@ public struct CoverState: Sendable, Hashable {
     public let position: Double?
     /// What the cover is doing now; `nil` if the device doesn't say.
     public let operation: Operation?
-    /// ESPHome's `state` is `"CLOSED"` only when fully closed, `"OPEN"` otherwise
-    /// (including while closing).
+    /// `true` only if the device says `"CLOSED"` and nothing else it sent disagrees. `false` while
+    /// open or moving. `nil` if it can't be told: show that as unknown, never as closed.
     public let isClosed: Bool?
+    /// The device only guesses the position (ESPHome's `assumed_state`), so even `isClosed` is a
+    /// guess. Only known if the device has sent its detail fields.
+    public let isAssumed: Bool
 
-    public init(position: Double?, operation: Operation?, isClosed: Bool?) {
+    public init(position: Double?, operation: Operation?, isClosed: Bool?, isAssumed: Bool = false) {
+        self.isAssumed = isAssumed
         self.position = position
         self.operation = operation
         self.isClosed = isClosed
@@ -93,16 +116,25 @@ public struct CoverState: Sendable, Hashable {
     /// Reads a cover from an entity; `nil` if it isn't a cover.
     public init?(_ entity: EntityState) {
         guard entity.id.domain == "cover" else { return nil }
-        let position = entity.fields["position"]?.doubleValue ?? entity.value?.doubleValue
-        let op = entity.fields["current_operation"]?.stringValue.flatMap { Operation(rawValue: $0.uppercased()) }
-        let closed: Bool? = switch entity.state?.uppercased() {
-        case "CLOSED": true
-        case "OPEN": false
-        default: position.map { $0 <= 0 }
+        func number(_ value: JSONValue?) -> Double? {
+            if case .bool? = value { nil } else { value?.doubleValue }   // `false` isn't "at 0"
         }
-        self.init(position: position.map { min(1, max(0, $0)) }, operation: op, isClosed: closed)
+        let position = number(entity.fields["position"]) ?? number(entity.value)
+        let sentOperation = entity.fields["current_operation"]
+        let op = sentOperation?.stringValue.flatMap { Operation(rawValue: $0.uppercased()) }
+        let isAtRest = op == .idle || sentOperation == nil
+        let sentNumbers = [entity.fields["position"], entity.value].compactMap { $0 }
+        let closed: Bool? = switch entity.state?.uppercased() {
+        case _ where op == .opening || op == .closing: false
+        case "OPEN": false
+        case "CLOSED": isAtRest && sentNumbers.allSatisfy { number($0) == 0 } ? true : nil
+        default: (position ?? 0) > 0 ? false : nil
+        }
+        self.init(position: position.map { min(1, max(0, $0)) }, operation: op, isClosed: closed,
+                  isAssumed: entity.fields["assumed_state"]?.boolValue == true)
     }
 
-    /// True while opening or closing.
+    /// True while opening or closing. `false` doesn't prove the cover stands still: `operation` is
+    /// `nil` if the device doesn't say.
     public var isMoving: Bool { operation == .opening || operation == .closing }
 }

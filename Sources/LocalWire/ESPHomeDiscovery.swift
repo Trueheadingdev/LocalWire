@@ -28,8 +28,13 @@ public struct DiscoveredDevice: Sendable, Hashable, Identifiable {
     /// `name.local`
     public var host: String { "\(name).local" }
     /// ESPHome's web server listens on port 80 unless the firmware changed it.
-    public func baseURL(port: Int = 80) -> URL {
-        URL(string: port == 80 ? "http://\(host)" : "http://\(host):\(port)")!
+    ///
+    /// `nil` if the name can't be a hostname or the port isn't valid. Anything on the network
+    /// can advertise any name, so don't assume every result is a real ESPHome device.
+    public func baseURL(port: Int = 80) -> URL? {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard !name.isEmpty, name.allSatisfy(allowed.contains), (1...65535).contains(port) else { return nil }
+        return URL(string: port == 80 ? "http://\(host)" : "http://\(host):\(port)")
     }
 
     public init(name: String, txt: [String: String]) {
@@ -47,7 +52,10 @@ public struct DiscoveredDevice: Sendable, Hashable, Identifiable {
 }
 
 #if canImport(Network)
-/// Browses for ESPHome devices (`_esphomelib._tcp`, which every ESPHome device advertises).
+/// Browses for ESPHome devices (`_esphomelib._tcp`).
+///
+/// Devices advertise it when their firmware has ESPHome's native API (`api:`), as most do.
+/// One with only `web_server` isn't found this way: ask for its address instead.
 ///
 /// Your app's Info.plist needs `NSLocalNetworkUsageDescription` and
 /// `NSBonjourServices` containing `_esphomelib._tcp`.
@@ -58,7 +66,12 @@ public final class ESPHomeDiscovery: Sendable {
     public init() {}
 
     /// The current list of devices, re-sent whenever it changes. Stops when iteration stops.
-    public func devices() -> AsyncStream<[DiscoveredDevice]> {
+    ///
+    /// - Parameter onProblem: called when browsing can't work right now, for example because
+    ///   the person declined local network access. Without it, that looks like an empty network.
+    ///   Browsing goes on by itself if the problem clears, except after a fatal error, which
+    ///   also ends the stream.
+    public func devices(onProblem: (@Sendable (NWError) -> Void)? = nil) -> AsyncStream<[DiscoveredDevice]> {
         AsyncStream { continuation in
             let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: "local."),
                                     using: .tcp)
@@ -76,7 +89,15 @@ public final class ESPHomeDiscovery: Sendable {
                 continuation.yield(devices.sorted { $0.displayName < $1.displayName })
             }
             browser.stateUpdateHandler = { state in
-                if case .failed = state { continuation.finish() }
+                switch state {
+                case .waiting(let error):
+                    onProblem?(error)
+                case .failed(let error):
+                    onProblem?(error)
+                    continuation.finish()
+                default:
+                    break
+                }
             }
             continuation.onTermination = { _ in browser.cancel() }
             browser.start(queue: .global(qos: .userInitiated))

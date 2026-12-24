@@ -22,7 +22,7 @@ import Testing
 
     @Test func postsCommandsAndQueryValues() async throws {
         let session = StubProtocol.session { _ in .init(status: 200) }
-        let client = ESPHomeClient(baseURL: base, username: "u", password: "p", session: session)
+        let client = ESPHomeClient(baseURL: base, session: session)
         try await client.closeCover(door)
         try await client.setCover(door, position: 1.7)
         try await client.select(EntityID(domain: "select", name: "Security+ protocol"), option: "security+2.0")
@@ -33,22 +33,137 @@ import Testing
             "http://garage.local/cover/Garage%20Door/set?position=1.0",
             "http://garage.local/select/Security%2B%20protocol/set?option=security%2B2.0",
         ])
-        #expect(reqs[0].value(forHTTPHeaderField: "Authorization") == "Basic dTpw")
     }
 
-    @Test func fallsBackToLegacyPathOn404AndRemembers() async throws {
-        let session = StubProtocol.session { req in
-            req.url!.path.contains("garage_door") ? .init(status: 200) : .init(status: 404)
+    /// "Gate +" and "Gate %" share the slug `gate__`, and `/cover/door` could be a different door
+    /// than `/cover/Bay 2/Door`. So a 404 must never lead to a second try.
+    @Test(arguments: [
+        (EntityID(domain: "cover", name: "Gate +"), "/cover/Gate%20%2B/open"),
+        (EntityID(domain: "cover", name: "Door"), "/cover/Door/open"),
+        (EntityID(domain: "cover", name: "Door", device: "Bay 2"), "/cover/Bay%202/Door/open"),
+    ])
+    func neverTriesAnotherPath(entity: EntityID, path: String) async throws {
+        let session = StubProtocol.session { _ in .init(status: 404) }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.http(status: 404, path: path)) {
+            try await client.openCover(entity)
+        }
+        await #expect(throws: ESPHomeError.self) { _ = try await client.state(of: entity) }
+        #expect(StubProtocol.requests.count == 2)
+    }
+
+    /// Asked for `door`, the device answers about "Door".
+    @Test func refusesAnAnswerAboutAnotherEntity() async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"cover-door","name_id":"cover/Door","state":"CLOSED"}"#.utf8))
         }
         let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.badResponse(path: "cover/door")) {
+            _ = try await client.state(of: EntityID(domain: "cover", name: "door"))
+        }
+        let state = try await client.state(of: EntityID(domain: "cover", name: "Door"))
+        #expect(state.state == "CLOSED")
+    }
+
+    /// Asked for Bay 2's door, the device answers without saying which sub-device it means.
+    @Test func refusesAnAnswerWithoutTheSubDevice() async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"cover/Door","state":"CLOSED"}"#.utf8))
+        }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.badResponse(path: "cover/Bay 2/Door")) {
+            _ = try await client.state(of: EntityID(domain: "cover", name: "Door", device: "Bay 2"))
+        }
+    }
+
+    @Test(arguments: [
+        ("cover/Garage Door", "cover-side_door"),
+        ("cover/Bay 2/Door", "cover-door"),
+        ("cover/Door", "light/Door"),
+        ("cover/Door", "light-door"),
+        ("cover-door", "cover/Side Door"),
+        ("cover-door", "cover/Bay 2/Door"),
+    ])
+    func refusesAnAnswerThatOnlyHasAnID(asked: String, answered: String) async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"\#(answered)","state":"CLOSED"}"#.utf8))
+        }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        let entity = try #require(EntityID(asked))
+        await #expect(throws: ESPHomeError.badResponse(path: asked)) { _ = try await client.state(of: entity) }
+    }
+
+    @Test func acceptsTheMatchingSlug() async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"cover-garage_door","state":"CLOSED"}"#.utf8))
+        }
+        let client = ESPHomeClient(baseURL: base, usesLegacyPaths: true, session: session)
+        #expect(try await client.state(of: door).state == "CLOSED")
+    }
+
+    /// A router's login page must not count as "command done"; an empty answer does.
+    @Test(arguments: ["<!DOCTYPE html><html>Log in</html>", "\u{FEFF}\n <script>location='/login'</script>"])
+    func aWebPageIsNotSuccess(page: String) async throws {
+        let session = StubProtocol.session { _ in .init(status: 200, body: Data(page.utf8)) }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.badResponse(path: "/cover/Garage%20Door/open")) {
+            try await client.openCover(door)
+        }
+    }
+
+    @Test func htmlInsideAStateIsFine() async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"text_sensor/Page","state":"<html>"}"#.utf8))
+        }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        #expect(try await client.state(of: EntityID(domain: "text_sensor", name: "Page")).state == "<html>")
+    }
+
+    @Test func olderDevicesGetLegacyPathsOnRequest() async throws {
+        let session = StubProtocol.session { _ in .init(status: 200) }
+        let client = ESPHomeClient(baseURL: base, usesLegacyPaths: true, session: session)
         try await client.openCover(door)
-        try await client.stopCover(door)
-        let paths = StubProtocol.requests.map { $0.url!.absoluteString }
-        #expect(paths == [
-            "http://garage.local/cover/Garage%20Door/open",
-            "http://garage.local/cover/garage_door/open",
-            "http://garage.local/cover/garage_door/stop",   // legacy first now
+        await #expect(throws: ESPHomeError.self) {
+            try await client.openCover(EntityID(domain: "cover", name: "Door", device: "Bay 2"))
+        }
+        #expect(StubProtocol.requests.map { $0.url!.absoluteString } == ["http://garage.local/cover/garage_door/open"])
+    }
+
+    /// Each of these could be read as another entity's path.
+    @Test(arguments: [
+        EntityID(domain: "cover", name: "Bay 2/Door"),
+        EntityID(domain: "cover", name: "Door", device: ""),
+        EntityID(domain: "cover", name: ""),
+        EntityID(domain: "cover", name: ".."),
+    ])
+    func refusesAmbiguousNames(entity: EntityID) async throws {
+        let session = StubProtocol.session { _ in .init(status: 200) }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.self) { try await client.openCover(entity) }
+        await #expect(throws: ESPHomeError.self) { try await client.perform("Door/open", on: door) }
+        #expect(StubProtocol.requests.isEmpty)
+    }
+
+    @Test func encodesOddActionsAndIDs() async throws {
+        let session = StubProtocol.session { _ in .init(status: 200) }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        try await client.perform("turn on", on: door, query: [URLQueryItem(name: "a b", value: "c&d")])
+        try await client.openCover(try #require(EntityID("cover-garage door")))
+        try await client.openCover(EntityID(domain: "odd domain", name: "X"))
+        #expect(StubProtocol.requests.map { $0.url!.absoluteString } == [
+            "http://garage.local/cover/Garage%20Door/turn%20on?a%20b=c%26d",
+            "http://garage.local/cover/garage%20door/open",
+            "http://garage.local/odd%20domain/X/open",
         ])
+    }
+
+    /// Clamping "not a number" would give 0, which closes the door.
+    @Test func refusesValuesThatAreNotNumbers() async throws {
+        let session = StubProtocol.session { _ in .init(status: 200) }
+        let client = ESPHomeClient(baseURL: base, session: session)
+        await #expect(throws: ESPHomeError.self) { try await client.setCover(door, position: .nan) }
+        await #expect(throws: ESPHomeError.self) { try await client.set(door, value: .infinity) }
+        #expect(StubProtocol.requests.isEmpty)
     }
 
     @Test func surfacesConflictWithoutRetrying() async throws {
@@ -91,8 +206,17 @@ import Testing
         ])
         #expect(d.host == "garage-a1b2c3.local")
         #expect(d.displayName == "Garage Door")
-        #expect(d.baseURL().absoluteString == "http://garage-a1b2c3.local")
-        #expect(d.baseURL(port: 8080).absoluteString == "http://garage-a1b2c3.local:8080")
+        #expect(d.baseURL()?.absoluteString == "http://garage-a1b2c3.local")
+        #expect(d.baseURL(port: 8080)?.absoluteString == "http://garage-a1b2c3.local:8080")
         #expect(DiscoveredDevice(name: "x", txt: ["friendly_name": ""]).displayName == "x")
+    }
+
+    @Test(arguments: ["x:y", "a/b", "[", "50%", "two words", "", "user@evil"])
+    func oddNamesGiveNoAddress(name: String) {
+        #expect(DiscoveredDevice(name: name, txt: [:]).baseURL() == nil)
+    }
+
+    @Test(arguments: [-5, 0, 70000]) func oddPortsGiveNoAddress(port: Int) {
+        #expect(DiscoveredDevice(name: "garage", txt: [:]).baseURL(port: port) == nil)
     }
 }

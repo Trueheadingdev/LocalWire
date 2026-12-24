@@ -45,6 +45,20 @@ import Testing
         #expect(!got.isEmpty)
     }
 
+    @Test(arguments: [String(repeating: "a", count: 200), String(repeating: "data: 1234567890\n", count: 20)])
+    func stopsAtTheSizeLimit(flood: String) {
+        var p = SSEParser(maxMessageBytes: 100)
+        #expect(p.feed(flood).isEmpty)
+        #expect(p.isOverflowing)
+        #expect(p.feed("\n\ndata: later\n\n").isEmpty)
+    }
+
+    @Test func sizeLimitCountsOneMessageNotTheWholeStream() {
+        var p = SSEParser(maxMessageBytes: 100)
+        #expect(p.feed(String(repeating: "data: 1234567890\n\n", count: 50)).count == 50)
+        #expect(!p.isOverflowing)
+    }
+
     @Test func survivesChunkSplitInsideCRLF() {
         var p = SSEParser()
         #expect(p.feed("data: a\r").isEmpty)

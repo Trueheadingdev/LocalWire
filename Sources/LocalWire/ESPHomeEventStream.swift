@@ -6,9 +6,10 @@ import Foundation
 /// Subscribes to an ESPHome device's `GET /events` (Server-Sent Events) and keeps it alive.
 ///
 /// - Reconnects with exponential backoff after errors, device reboots or a closed stream.
+/// - Stops when the device refuses access (401 or 403): retrying can't fix a password.
 /// - Treats 30 s of silence as a dead connection (devices send regular pings).
-/// - After each (re)connect the device re-sends every entity's state, so consumers can
-///   simply merge `state` events onto what they have.
+/// - After each (re)connect the device re-sends every entity's state: start with a new
+///   `EntityStore` on `.connected`.
 public struct ESPHomeEventStream: Sendable {
     /// Reconnect and watchdog settings.
     public struct Policy: Sendable {
@@ -36,14 +37,20 @@ public struct ESPHomeEventStream: Sendable {
         case event(ESPHomeEvent)
         /// Lost the connection; the stream will retry after `retryIn` unless attempts ran out.
         case disconnected(reason: String, retryIn: Duration?)
+        /// The device refused access: it wants a username and password, or these are wrong.
+        /// Always the last update; ask the person, then start a new stream.
+        case unauthorized(status: Int)
     }
 
     let url: URL
-    let authorization: String?
     let policy: Policy
+    private let taskDelegate: DeviceTaskDelegate
 
-    public init(url: URL, authorization: String? = nil, policy: Policy = .init()) {
-        self.url = url; self.authorization = authorization; self.policy = policy
+    public init(url: URL, username: String? = nil, password: String? = nil, digestOnly: Bool = false,
+                policy: Policy = .init()) {
+        self.url = url; self.policy = policy
+        taskDelegate = DeviceTaskDelegate(baseURL: url, username: username, password: password,
+                                          digestOnly: digestOnly)
     }
 
     /// Connects and yields updates until the consumer stops iterating (or retries run out).
@@ -66,28 +73,42 @@ public struct ESPHomeEventStream: Sendable {
         var serverRetry: Duration?
         while !Task.isCancelled {
             var reason = "Stream ended"
+            let delegate = taskDelegate.forNewRequest()
             do {
                 var request = URLRequest(url: url)
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
-                let (bytes, response) = try await session.bytes(for: request)
+                let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+                defer { bytes.task.cancel() }   // devices allow only a few connections
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 401 || status == 403 {
+                    out.yield(.unauthorized(status: status))
+                    break
+                }
                 guard status == 200 else { throw ESPHomeError.http(status: status, path: url.path) }
+                // Something else may answer at this address, such as a router's login page.
+                guard response.mimeType?.lowercased() == "text/event-stream" else {
+                    throw ESPHomeError.badResponse(path: url.path)
+                }
                 out.yield(.connected)
-                failures = 0
                 var parser = SSEParser()
                 for try await byte in bytes {
-                    guard let message = parser.feed(byte: byte) else { continue }
+                    guard let message = parser.feed(byte: byte) else {
+                        if parser.isOverflowing { throw ESPHomeError.badResponse(path: url.path) }
+                        continue
+                    }
+                    failures = 0   // only a real message proves the connection works
                     if let ms = message.retry { serverRetry = .milliseconds(ms) }
                     out.yield(.event(ESPHomeEvent(message)))
                 }
             } catch is CancellationError {
                 break
-            } catch let error as URLError where error.code == .cancelled {
-                if Task.isCancelled { break }
-                reason = error.localizedDescription
             } catch {
-                reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                if Task.isCancelled { break }
+                if let status = delegate.refusedStatus {
+                    out.yield(.unauthorized(status: status))
+                    break
+                }
+                reason = error.localizedDescription
             }
             if Task.isCancelled { break }
             failures += 1

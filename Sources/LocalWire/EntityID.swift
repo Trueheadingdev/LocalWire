@@ -9,9 +9,10 @@ import Foundation
 ///   (before 2026.7).
 /// - New (2026.1.3+ as `name_id`, 2026.8+ as `id`): `"cover/Garage Door"`, REST path `/cover/Garage%20Door`.
 ///
-/// Two IDs are equal when their domain and object ID match, so an entity seen in the legacy
-/// format on an older device matches the same entity named in the new format.
-public struct EntityID: Sendable, CustomStringConvertible {
+/// Two IDs are equal only when every part is. `"cover-gate__"` can stand for "Gate +" and for
+/// "Gate %", so an ID that is only a slug never equals a named one. To find an entity whichever
+/// way the device named it, look it up in an `EntityStore`.
+public struct EntityID: Sendable, Hashable, CustomStringConvertible {
     /// ESPHome domain with underscores, e.g. `binary_sensor`.
     public let domain: String
     /// Display name, e.g. `Garage Door`. `nil` when only a legacy ID was seen.
@@ -44,12 +45,22 @@ public struct EntityID: Sendable, CustomStringConvertible {
     }
 
     /// Parses an ID in either format: `"cover/Garage Door"` or `"cover-garage_door"`.
+    /// With a second slash, the middle part is the sub-device: `"cover/Bay 2/Door"`.
+    ///
+    /// A few legacy IDs are ambiguous: `"text-sensor-x"` is read as the `text_sensor` "x", though
+    /// it could be a `text` entity with the slug `sensor-x`.
     public init?(_ raw: String) {
         if let slash = raw.firstIndex(of: "/") {
             let domain = String(raw[..<slash])
-            let name = String(raw[raw.index(after: slash)...])
-            guard !domain.isEmpty, !name.isEmpty else { return nil }
-            self.init(domain: domain, name: name)
+            let rest = raw[raw.index(after: slash)...]
+            guard !domain.isEmpty, !rest.isEmpty else { return nil }
+            if let second = rest.firstIndex(of: "/"), second != rest.startIndex,
+               rest.index(after: second) != rest.endIndex {
+                self.init(domain: domain, name: String(rest[rest.index(after: second)...]),
+                          device: String(rest[..<second]))
+            } else {
+                self.init(domain: domain, name: String(rest))
+            }
             return
         }
         for domain in EntityID.knownDomains {
@@ -92,14 +103,15 @@ public struct EntityID: Sendable, CustomStringConvertible {
     /// `nil` when only the legacy ID is known.
     public var path: String? {
         guard let name else { return nil }
-        var parts = [domain]
+        var parts = [EntityID.encode(domain)]
         if let device { parts.append(EntityID.encode(device)) }
         parts.append(EntityID.encode(name))
         return "/" + parts.joined(separator: "/")
     }
 
     /// REST path in the legacy format: `/cover/garage_door`. Not served from ESPHome 2026.7 on.
-    public var legacyPath: String { "/\(domain)/\(objectID)" }
+    /// It can't name a sub-device.
+    public var legacyPath: String { "/\(EntityID.encode(domain))/\(EntityID.encode(objectID))" }
 
     /// Percent-encodes a path segment. Encodes everything but unreserved characters, so
     /// `+` becomes `%2B` and `%` becomes `%25` (both appear in real entity names).
@@ -107,14 +119,5 @@ public struct EntityID: Sendable, CustomStringConvertible {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return segment.addingPercentEncoding(withAllowedCharacters: allowed) ?? segment
-    }
-}
-
-extension EntityID: Hashable {
-    public static func == (a: EntityID, b: EntityID) -> Bool {
-        a.domain == b.domain && a.objectID == b.objectID && a.device == b.device
-    }
-    public func hash(into h: inout Hasher) {
-        h.combine(domain); h.combine(objectID); h.combine(device)
     }
 }

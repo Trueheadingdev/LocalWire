@@ -13,7 +13,7 @@ enum ReadmeExamples {
         let client = ESPHomeClient(baseURL: URL(string: "http://garage.local")!)
         let door = try await client.state(of: EntityID(domain: "cover", name: "Garage Door"))
         if let cover = CoverState(door) {
-            print(cover.isClosed == true ? "closed" : "open", cover.position ?? 0)
+            print(cover.isClosed.map { $0 ? "closed" : "not closed" } ?? "unknown")
         }
     }
 
@@ -21,15 +21,22 @@ enum ReadmeExamples {
     static func openAndFollow() async throws {
         let client = ESPHomeClient(baseURL: URL(string: "http://garage.local")!)
         let door = EntityID(domain: "cover", name: "Garage Door")
+
         try await client.openCover(door)
 
         var store = EntityStore()
+        var hasMoved = false
         for await update in client.events() {
-            guard case .event(let event) = update, let entity = store.apply(event) else { continue }
-            if entity.id == door, let cover = CoverState(entity) {
-                print(cover.operation ?? .idle, cover.position ?? 0)   // OPENING 0.31 …
-                if cover.operation == .idle { break }
+            if case .event(let event) = update {
+                store.apply(event)
+            } else {
+                store = EntityStore()   // new, lost or refused connection: forget what was last seen
             }
+            let cover = store[door].flatMap { CoverState($0) }
+            let position = cover?.position.map { "\($0)" } ?? "unknown"
+            print(cover?.operation?.rawValue ?? "unknown", position)   // OPENING 0.31 …
+            if cover?.isMoving == true { hasMoved = true }
+            if hasMoved, cover?.operation == .idle { break }   // it can still say idle just after the command
         }
     }
 
@@ -42,8 +49,9 @@ enum ReadmeExamples {
 
     /// Find devices on the network (iOS needs the local network permission).
     static func discover() async {
-        for await devices in ESPHomeDiscovery().devices() {
-            for d in devices { print(d.displayName, d.baseURL(), d.esphomeVersion ?? "?") }
+        let browser = ESPHomeDiscovery()
+        for await devices in browser.devices(onProblem: { print("Can't browse:", $0) }) {
+            for d in devices { print(d.displayName, d.baseURL()?.absoluteString ?? "no address", d.esphomeVersion ?? "?") }
             break
         }
     }

@@ -35,12 +35,13 @@ public enum JSONValue: Sendable, Hashable, Codable {
         }
     }
 
-    /// The value as a number (numbers, and numeric strings).
+    /// The value as a number (numbers, and numeric strings). `nil` for `"NaN"` and infinity,
+    /// which ESPHome sends for a sensor or number without a reading yet.
     public var doubleValue: Double? {
         switch self {
-        case .number(let n): n
+        case .number(let n): n.isFinite ? n : nil
         case .bool(let b): b ? 1 : 0
-        case .string(let s): Double(s)
+        case .string(let s): Double(s).flatMap { $0.isFinite ? $0 : nil }
         default: nil
         }
     }

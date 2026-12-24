@@ -21,6 +21,7 @@ public struct SSEMessage: Sendable, Equatable {
 
 /// Incremental parser for `text/event-stream` (WHATWG spec): handles `\r\n`, `\n` and `\r`
 /// line endings, comment lines (`:`), multi-line `data:`, and bytes split across chunks.
+/// A message over `maxMessageBytes` stops the parser, so a broken sender can't fill the memory.
 /// ESPHome ends lines with `\r\n` and names its events `state`, `ping` and `log`.
 public struct SSEParser: Sendable {
     private var buffer: [UInt8] = []
@@ -30,8 +31,14 @@ public struct SSEParser: Sendable {
     private var hasData = false
     private var id: String?
     private var retry: Int?
+    private var dataBytes = 0
 
-    public init() {}
+    /// Longest message accepted. ESPHome's are a few kilobytes at most.
+    public let maxMessageBytes: Int
+    /// True once a message passed the limit. The parser then ignores everything; start a new one.
+    public private(set) var isOverflowing = false
+
+    public init(maxMessageBytes: Int = 256 * 1024) { self.maxMessageBytes = maxMessageBytes }
 
     /// Feeds raw bytes; returns every message completed by them.
     public mutating func feed<S: Sequence>(_ bytes: S) -> [SSEMessage] where S.Element == UInt8 {
@@ -44,10 +51,15 @@ public struct SSEParser: Sendable {
 
     /// Feeds one byte; returns a message when that byte completes one.
     public mutating func feed(byte: UInt8) -> SSEMessage? {
+        if isOverflowing { return nil }
         if byte == 0x0A, lastWasCR { lastWasCR = false; return nil }   // \n after \r
         lastWasCR = byte == 0x0D
         if byte == 0x0A || byte == 0x0D { return endLine() }
         buffer.append(byte)
+        if buffer.count + dataBytes > maxMessageBytes {
+            isOverflowing = true
+            buffer = []; data = []
+        }
         return nil
     }
 
@@ -70,7 +82,7 @@ public struct SSEParser: Sendable {
         }
         switch field {
         case "event": event = String(value)
-        case "data": data.append(String(value)); hasData = true
+        case "data": data.append(String(value)); hasData = true; dataBytes += buffer.count
         case "id": if !value.contains("\0") { id = String(value) }
         case "retry": if let n = Int(value) { retry = n }
         default: break
@@ -79,7 +91,7 @@ public struct SSEParser: Sendable {
     }
 
     private mutating func dispatch() -> SSEMessage? {
-        defer { event = ""; data = []; hasData = false; retry = nil }
+        defer { event = ""; data = []; hasData = false; retry = nil; dataBytes = 0 }
         guard hasData else { return nil }
         return SSEMessage(event: event.isEmpty ? "message" : event,
                           data: data.joined(separator: "\n"), id: id, retry: retry)
