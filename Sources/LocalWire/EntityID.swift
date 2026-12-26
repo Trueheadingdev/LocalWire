@@ -22,7 +22,7 @@ public struct EntityID: Sendable, Hashable, CustomStringConvertible {
     /// Legacy slug, e.g. `garage_door`.
     public let objectID: String
 
-    /// Domains this package recognizes when splitting a legacy hyphenated ID.
+    /// Domains this package recognizes when splitting a legacy ID.
     public static let knownDomains: [String] = [
         "alarm_control_panel", "binary_sensor", "text_sensor", "date_time", "datetime",
         "water_heater", "media_player", "infrared", "climate", "sensor", "switch", "button",
@@ -64,10 +64,13 @@ public struct EntityID: Sendable, Hashable, CustomStringConvertible {
             return
         }
         for domain in EntityID.knownDomains {
-            let prefix = domain.replacingOccurrences(of: "_", with: "-") + "-"
-            if raw.hasPrefix(prefix), raw.count > prefix.count {
-                self.init(domain: domain, objectID: String(raw.dropFirst(prefix.count)))
-                return
+            // ESPHome's docs show `binary_sensor-door`. The form with only hyphens is accepted too.
+            for spelling in [domain, domain.replacingOccurrences(of: "_", with: "-")] {
+                let prefix = spelling + "-"
+                if raw.hasPrefix(prefix), raw.count > prefix.count {
+                    self.init(domain: domain, objectID: String(raw.dropFirst(prefix.count)))
+                    return
+                }
             }
         }
         return nil
@@ -96,8 +99,8 @@ public struct EntityID: Sendable, Hashable, CustomStringConvertible {
         return legacyID
     }
 
-    /// `"cover-garage_door"`
-    public var legacyID: String { domain.replacingOccurrences(of: "_", with: "-") + "-" + objectID }
+    /// `"cover-garage_door"`, `"binary_sensor-obstruction"`
+    public var legacyID: String { domain + "-" + objectID }
 
     /// REST path in the new format, percent-encoded: `/cover/Garage%20Door`.
     /// `nil` when only the legacy ID is known.

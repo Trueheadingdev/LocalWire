@@ -2,5 +2,5 @@ data: {"current_operation":"IDLE","id":"cover-garage_door","state":"CLOSED","val
 
 data: {"id":"light-garage_light","state":"ON"}
 
-data: {"id":"binary-sensor-obstruction","state":"OFF","value":false}
+data: {"id":"binary_sensor-obstruction","state":"OFF","value":false}
 

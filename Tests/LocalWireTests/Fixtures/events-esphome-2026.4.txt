@@ -2,7 +2,7 @@ event: state
 data: {"current_operation":"IDLE","id":"cover-garage_door","name_id":"cover/Garage Door","position":1,"state":"OPEN","value":1}
 
 event: state
-data: {"id":"binary-sensor-obstruction","name_id":"binary_sensor/Obstruction","state":"OFF","value":false}
+data: {"id":"binary_sensor-obstruction","name_id":"binary_sensor/Obstruction","state":"OFF","value":false}
 
 event: state
 data: {"id":"button-pre-close_warning","name_id":"button/Pre-close Warning"}

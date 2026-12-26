@@ -16,6 +16,13 @@ import Testing
     }
 
     @Test func parsesLegacyFormatWithMultiWordDomains() throws {
+        // As in ESPHome's docs up to 2025.
+        let documented = try #require(EntityID("binary_sensor-living_room_status"))
+        #expect(documented.domain == "binary_sensor")
+        #expect(documented.objectID == "living_room_status")
+        #expect(documented.legacyID == "binary_sensor-living_room_status")
+        #expect(EntityID("text_sensor-page")?.domain == "text_sensor")
+
         let a = try #require(EntityID("binary-sensor-zone_1"))
         #expect(a.domain == "binary_sensor")
         #expect(a.objectID == "zone_1")

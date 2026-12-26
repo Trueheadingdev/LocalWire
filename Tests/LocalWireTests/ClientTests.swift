@@ -101,6 +101,14 @@ import Testing
         #expect(try await client.state(of: door).state == "CLOSED")
     }
 
+    @Test func readsABinarySensorFromOlderDevices() async throws {
+        let session = StubProtocol.session { _ in
+            .init(status: 200, body: Data(#"{"id":"binary_sensor-obstruction","state":"ON","value":true}"#.utf8))
+        }
+        let client = ESPHomeClient(baseURL: base, usesLegacyPaths: true, session: session)
+        #expect(try await client.state(of: EntityID(domain: "binary_sensor", name: "Obstruction")).isOn == true)
+    }
+
     /// A router's login page must not count as "command done"; an empty answer does.
     @Test(arguments: ["<!DOCTYPE html><html>Log in</html>", "\u{FEFF}\n <script>location='/login'</script>"])
     func aWebPageIsNotSuccess(page: String) async throws {
